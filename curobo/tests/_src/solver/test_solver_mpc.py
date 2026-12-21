@@ -373,6 +373,41 @@ class TestMPCSolverGoalUpdates:
         assert result.success is not None
 
     @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+    @pytest.mark.parametrize("missing_result", [False, True])
+    def test_cartesian_fallback_after_ik_failure(
+        self, setup_solver, monkeypatch: pytest.MonkeyPatch, missing_result: bool
+    ) -> None:
+        """Keep the last goal by default and accept Cartesian tracking only on request."""
+        solver, state = setup_solver
+        goal = solver.compute_kinematics(state).tool_poses.as_goal(solver.tool_frames)
+        assert solver.update_goal_tool_poses(goal)
+        changed = goal.clone()
+        changed.position[..., 0] += 2.0
+        if missing_result:
+            monkeypatch.setattr(solver, "_solve_ik_for_goal", lambda *args: None)
+        with pytest.raises(ValueError, match="full batch"):
+            solver.update_goal_tool_poses(
+                changed, robot_ids=torch.tensor([0], device=state.position.device),
+                fallback_to_cartesian=True,
+            )
+        assert not solver.update_goal_tool_poses(changed)
+        torch.testing.assert_close(solver.core._goal_buffer.link_goal_poses.position, goal.position)
+
+        disabled = []
+        disable = solver.disable_joint_position_tracking
+
+        def record_disable() -> None:
+            disabled.append(True)
+            disable()
+
+        monkeypatch.setattr(solver, "disable_joint_position_tracking", record_disable)
+        assert solver.update_goal_tool_poses(changed, fallback_to_cartesian=True)
+        assert disabled == [True]
+        torch.testing.assert_close(solver.core._goal_buffer.link_goal_poses.position, changed.position)
+        result = solver.optimize_action_sequence(state)
+        assert torch.isfinite(result.action_sequence.position).all()
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
     def test_update_goal_state(self, setup_solver):
         """Test update_goal_state updates the goal state."""
         solver, current_state = setup_solver

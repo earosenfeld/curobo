@@ -445,6 +445,7 @@ class MPCSolver:
         run_ik: bool = True,
         use_ik_goal: bool = True,
         use_best_effort_ik: bool = False,
+        fallback_to_cartesian: bool = False,
     ) -> bool:
         """Update the Cartesian goal poses for one or more robots.
 
@@ -469,11 +470,16 @@ class MPCSolver:
                 state and enable joint-position tracking.
             use_best_effort_ik: If ``True``, accept the IK result even when
                 not all problems converge; otherwise require full success.
+            fallback_to_cartesian: If IK fails, disable joint-position tracking
+                and apply the Cartesian target for the entire batch. Only
+                supported for full updates because tracking is shared.
 
         Returns:
-            ``True`` if the goal was successfully updated (including IK when
-            requested), ``False`` if IK was requested but failed.
+            ``True`` if the goal was applied, including an explicitly requested
+            Cartesian fallback. Otherwise ``False`` if IK failed.
         """
+        if fallback_to_cartesian and robot_ids is not None:
+            log_and_raise("Cartesian fallback requires a full batch goal update")
         if robot_ids is not None:
             if self._goal_tool_poses is None:
                 log_and_raise(
@@ -504,13 +510,14 @@ class MPCSolver:
                     self._goal_tool_poses = goal_tool_poses
                     self._update_rollout_params(new_goal_buffer)
                     return True
-            return False
-        else:
-            self.disable_joint_position_tracking()
-            new_goal_buffer = self.goal_registry_manager.update_goal_tool_poses(goal_tool_poses)
-            self._goal_tool_poses = goal_tool_poses
-            self._update_rollout_params(new_goal_buffer)
-            return True
+            if not fallback_to_cartesian:
+                return False
+
+        self.disable_joint_position_tracking()
+        new_goal_buffer = self.goal_registry_manager.update_goal_tool_poses(goal_tool_poses)
+        self._goal_tool_poses = goal_tool_poses
+        self._update_rollout_params(new_goal_buffer)
+        return True
 
     def _solve_ik_for_goal(
         self,
